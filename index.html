@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>قارئ الباركود الذكي</title>
+    <style>
+        body { font-family: system-ui, sans-serif; padding: 15px; background-color: #f8f9fa; }
+        .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        #reader { width: 100%; max-width: 500px; margin: 0 auto 20px auto; min-height: 250px; border: 2px dashed #ccc; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
+        .controls { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; justify-content: center; }
+        button { padding: 12px 18px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; background-color: #0d6efd; color: white; font-size: 15px; }
+        button:hover { opacity: 0.9; }
+        .btn-start { background-color: #0d6efd; width: 100%; max-width: 300px; margin-bottom: 15px; font-size: 16px; }
+        .btn-excel { background-color: #198754; }
+        .btn-image { background-color: #6f42c1; }
+        .btn-clear { background-color: #dc3545; }
+        #capture-area { background: white; padding: 10px; overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+        th, td { border: 1px solid #dee2e6; padding: 8px; text-align: center; }
+        th { background-color: #e9ecef; }
+        td[contenteditable="true"] { background-color: #fffde7; outline: 1px dashed #ccc; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2 style="text-align: center;">ماسح الباركود والبيانات</h2>
+    
+    <!-- زر بدء تشغيل الكاميرا لحل مشكلة الإذونات -->
+    <div style="text-align: center;">
+        <button id="startBtn" class="btn-start" onclick="startScanner()">📷 اضغط هنا لفتح الكاميرا</button>
+    </div>
+
+    <!-- منطقة عرض الكاميرا -->
+    <div id="reader"></div>
+
+    <!-- أزرار التحكم -->
+    <div class="controls">
+        <button class="btn-excel" onclick="exportToExcel()">تصدير Excel</button>
+        <button class="btn-image" onclick="exportToImage()">حفظ كصورة</button>
+        <button class="btn-clear" onclick="clearTable()">مسح الجدول</button>
+    </div>
+
+    <!-- منطقة الجدول -->
+    <div id="capture-area">
+        <table id="barcodeTable">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>كود الباركود</th>
+                    <th>السعر</th>
+                    <th>كلمة السر / ملاحظات</th>
+                    <th>التاريخ والوقت</th>
+                </tr>
+            </thead>
+            <tbody>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- المكتبات -->
+<script src="https://unpkg.com/html5-qrcode"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+
+<script>
+    let scannedCodes = new Set();
+    let counter = 1;
+    let html5QrcodeScanner = null;
+    let audioCtx = null;
+
+    // تشغيل نظام الصوت
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+    }
+
+    // إطلاق صوت الصفارة
+    function playBeepSound() {
+        try {
+            initAudio();
+            const oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+
+            oscillator.type = 'sine';
+            oscillator.frequency.setValueAtTime(800, audioCtx.currentTime);
+            gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            oscillator.start();
+            oscillator.stop(audioCtx.currentTime + 0.15);
+        } catch (e) {
+            console.log("Audio error:", e);
+        }
+    }
+
+    // بدء الكاميرا بعد ضغطة المستخدم
+    function startScanner() {
+        initAudio(); // تفعيل الصوت مع اللمسة الأولى
+        document.getElementById("startBtn").style.display = "none";
+
+        html5QrcodeScanner = new Html5QrcodeScanner("reader", { 
+            fps: 10, 
+            qrbox: { width: 250, height: 150 },
+            rememberLastUsedCamera: true
+        });
+        
+        html5QrcodeScanner.render(onScanSuccess, onScanFailure);
+    }
+
+    function parseBarcodeData(text) {
+        let price = "-";
+        let password = "-";
+
+        if (text.startsWith("WIFI:")) {
+            const passMatch = text.match(/P:([^;]+);/);
+            if (passMatch) password = passMatch[1];
+        } else if (text.includes(",") || text.includes(";")) {
+            const parts = text.split(/[,;]+/);
+            parts.forEach(part => {
+                const cleanPart = part.trim();
+                if (!isNaN(cleanPart) && cleanPart !== "") {
+                    price = cleanPart + " ج.م";
+                } else if (cleanPart.toLowerCase().includes("pass") || cleanPart.length > 3) {
+                    password = cleanPart;
+                }
+            });
+        } else if (!isNaN(text.trim())) {
+            price = text.trim() + " ج.م";
+        }
+
+        return { price, password };
+    }
+
+    function onScanSuccess(decodedText, decodedResult) {
+        if (!scannedCodes.has(decodedText)) {
+            scannedCodes.add(decodedText);
+            
+            playBeepSound();
+
+            const parsed = parseBarcodeData(decodedText);
+            const tbody = document.querySelector("#barcodeTable tbody");
+            const row = document.createElement("tr");
+            const now = new Date().toLocaleString("ar-EG");
+
+            row.innerHTML = `
+                <td>${counter++}</td>
+                <td>${decodedText}</td>
+                <td contenteditable="true">${parsed.price}</td>
+                <td contenteditable="true">${parsed.password}</td>
+                <td>${now}</td>
+            `;
+            tbody.appendChild(row);
+
+            setTimeout(() => scannedCodes.delete(decodedText), 2000);
+        }
+    }
+
+    function onScanFailure(error) {
+        // تجاهل أخطاء عدم وجود باركود في الكادر
+    }
+
+    function exportToExcel() {
+        const table = document.getElementById("barcodeTable");
+        const workbook = XLSX.utils.table_to_book(table, { sheet: "البيانات المقروءة" });
+        XLSX.writeFile(workbook, "Scanned_Data.xlsx");
+    }
+
+    function exportToImage() {
+        const captureArea = document.getElementById("capture-area");
+        html2canvas(captureArea).then(canvas => {
+            const link = document.createElement("a");
+            link.download = "Barcode_Table.png";
+            link.href = canvas.toDataURL("image/png");
+            link.click();
+        });
+    }
+
+    function clearTable() {
+        document.querySelector("#barcodeTable tbody").innerHTML = "";
+        counter = 1;
+        scannedCodes.clear();
+    }
+</script>
+
+</body>
+</html>
